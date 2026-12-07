@@ -1,0 +1,5 @@
+fastapi>=0.120
+uvicorn[standard]>=0.38
+boto3>=1.40
+httpx>=0.28
+pydantic>=2.11
