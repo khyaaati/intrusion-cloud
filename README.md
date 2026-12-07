@@ -43,3 +43,16 @@ Raspberry Pi 5 ──MQTT/TLS (X.509)──► AWS IoT Core ──IoT Rule (HTTP
 5. Merge `develop` → `main`. The **Deploy** workflow builds arm64 images, pushes `:latest` + `:<sha>` to ECR, rolls both
    ECS services, and smoke-tests them.
 6. After the demo: `infra/teardown.sh` (add `--all` to delete data too).
+
+## Live-stream protocol choice
+
+Measured on the deployed system (details and method in `intrusion-edge/docs/streaming-benchmark.md`):
+
+| | WebSocket JPEG via ECS backend | MediaMTX (RTSP in, WebRTC out) on EC2 |
+|---|---|---|
+| Median latency | **230 ms** | 280 ms |
+| p95 latency | 319–346 ms | 341 ms |
+| Pi uplink | 1.1 Mbit/s | 1.4 Mbit/s |
+| Extra infrastructure | none | EC2/NLB, UDP ports |
+
+**The WebSocket relay was chosen.** `infra/mediamtx_bench.sh up|down` recreates the MediaMTX benchmark relay.
