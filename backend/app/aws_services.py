@@ -28,6 +28,7 @@ CONFIG_KEYS = {
     "stream_quality": int,
     "rotation": int,
     "overlay_timestamp": bool,
+    "overlay_timecode": bool,  # machine-readable capture time for the stream latency benchmark
 }
 
 
