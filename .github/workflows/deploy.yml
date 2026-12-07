@@ -1,0 +1,71 @@
+name: Deploy
+
+# Runs on every merge to main (direct pushes to main are blocked by branch protection):
+# build arm64 images -> push :latest and :<sha> to Amazon ECR -> roll the ECS Express services.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  CLUSTER: default
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      # Learner Lab: short-lived session credentials (see scripts/refresh-aws-secrets.sh)
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/intrusion-${{ matrix.service }}
+        run: |
+          docker build --platform linux/arm64 -t "$IMAGE:latest" -t "$IMAGE:${GITHUB_SHA::12}" ${{ matrix.service }}
+          docker push "$IMAGE:${GITHUB_SHA::12}"
+          docker push "$IMAGE:latest"
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Roll services onto the new :latest images
+        run: |
+          for svc in intrusion-backend intrusion-frontend; do
+            aws ecs update-service --cluster "$CLUSTER" --service "$svc" --force-new-deployment \
+              --query 'service.deployments[0].id' --output text
+          done
+          aws ecs wait services-stable --cluster "$CLUSTER" --services intrusion-backend intrusion-frontend
+      - name: Smoke test
+        run: |
+          for svc in intrusion-backend intrusion-frontend; do
+            arn=$(aws ecs describe-services --cluster "$CLUSTER" --services "$svc" --query 'services[0].serviceArn' --output text)
+            url=$(aws ecs describe-express-gateway-service --service-arn "$arn" --output json \
+              | python3 -c 'import json,sys,re; print(re.search(r"\"endpoint\": \"([^\"]+)\"", json.dumps(json.load(sys.stdin))).group(1))')
+            [[ $url == http* ]] || url="https://$url"
+            path=$([[ $svc == intrusion-backend ]] && echo /api/health || echo /healthz)
+            echo "$svc -> $url$path"
+            curl -fsS --retry 10 --retry-delay 6 --retry-all-errors "$url$path"
+            echo
+          done
