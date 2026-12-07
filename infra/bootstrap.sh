@@ -95,6 +95,14 @@ done
 
 # ---------------------------------------------------------------------------------------------
 log "7/8 ECS Express Mode services"
+# A fresh account has no ECS service-linked role yet; create it (and the cluster) up front, then give
+# IAM a moment to propagate, otherwise CreateExpressGatewayService fails with "Unable to assume the
+# service linked role".
+if ! aws iam get-role --role-name AWSServiceRoleForECS >/dev/null 2>&1; then
+  aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com >/dev/null
+  sleep 20
+fi
+aws ecs create-cluster --cluster-name "$CLUSTER" >/dev/null
 for g in "/ecs/$BACKEND_SERVICE" "/ecs/$FRONTEND_SERVICE"; do
   aws logs create-log-group --log-group-name "$g" 2>/dev/null || true
   aws logs put-retention-policy --log-group-name "$g" --retention-in-days 14
@@ -201,7 +209,19 @@ if aws iot get-topic-rule --rule-name "$IOT_RULE" >/dev/null 2>&1; then
 else
   aws iot create-topic-rule --rule-name "$IOT_RULE" --topic-rule-payload "$RULE_JSON"
 fi
-echo "  rule $IOT_RULE: $IOT_TOPIC_FILTER -> $INGEST_URL"
+# The backend confirms the destination automatically; AWS then leaves it DISABLED until enabled.
+DEST_ARN=$(aws iot list-topic-rule-destinations \
+  --query "destinationSummaries[?httpUrlSummary.confirmationUrl=='$INGEST_URL'] | [0].arn" --output text)
+for _ in $(seq 1 30); do
+  st=$(aws iot get-topic-rule-destination --arn "$DEST_ARN" --query topicRuleDestination.status --output text)
+  case $st in
+    ENABLED) break ;;
+    DISABLED) aws iot update-topic-rule-destination --arn "$DEST_ARN" --status ENABLED ;;
+    ERROR) aws iot update-topic-rule-destination --arn "$DEST_ARN" --status IN_PROGRESS ;;  # resend confirmation
+  esac
+  sleep 10
+done
+echo "  rule $IOT_RULE: $IOT_TOPIC_FILTER -> $INGEST_URL (destination $st)"
 
 # ---------------------------------------------------------------------------------------------
 IOT_ENDPOINT=$(aws iot describe-endpoint --endpoint-type iot:Data-ATS --query endpointAddress --output text)
